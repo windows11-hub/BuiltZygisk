@@ -336,10 +336,8 @@ struct HookContext {
     bool anonymous_memory_enabled = false;
     bool should_unmap = false;
     bool skip_hooking_unloader = false;
-    size_t zygote_unmounted_times = 0;
     std::vector<lsplt::MapInfo> cached_map_infos = {};
     std::vector<std::tuple<dev_t, ino_t, const char *, void **>> plt_backup;
-    std::vector<mount_info> zygote_traces;
 
     HookContext(void *start_addr, size_t block_size);
 

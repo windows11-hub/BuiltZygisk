@@ -150,25 +150,14 @@ DCL_HOOK_FUNC(int, fork) {
     return pid;
 }
 
-// Unmount stuffs in the process's private mount namespace
+// Unmount is disabled, so the namespace swap is gone too.
+//
+// This hook used to move a forked app into the cached "Clean" namespace (the one
+// with module mounts detached) whenever the app was on the denylist. Both halves
+// of that pair are removed now: zygote no longer detaches anything, and no
+// process is switched into a namespace that had storage stripped from it.
+// The hook stays registered so the unshare call path is untouched.
 DCL_HOOK_FUNC(static int, unshare, int flags) {
-    int saved_errno = errno;
-    if (g_ctx && (flags & CLONE_NEWNS) && !(g_ctx->flags & SERVER_FORK_AND_SPECIALIZE)) {
-        bool should_unmount = !(g_ctx->info_flags & (PROCESS_IS_MANAGER | PROCESS_GRANTED_ROOT)) &&
-                              (g_ctx->flags & DO_REVERT_UNMOUNT);
-        if (!should_unmount && g_hook->zygote_unmounted_times > 0) {
-            ZygiskContext::update_mount_namespace(zygiskd::MountNamespace::Root);
-        }
-        // WARNING: we may miss traces (with low possibility) due to lack of unmounted times.
-        // However, checking via `check_zygote_traces` frequently is unnecessary for most users.
-        bool is_zygote_clean =
-            g_hook->zygote_unmounted_times > 0 && g_hook->zygote_traces.size() == 0;
-        if (should_unmount && !is_zygote_clean) {
-            ZygiskContext::update_mount_namespace(zygiskd::MountNamespace::Clean);
-        }
-    }
-
-    errno = saved_errno;
     return old_unshare(flags);
 }
 

@@ -8,7 +8,6 @@
 
 use anyhow::{Result, bail};
 use log::{debug, trace};
-use procfs::process::{MountInfo, Process};
 use rustix::thread as rustix_thread;
 use std::ffi::CString;
 use std::fs;
@@ -16,7 +15,6 @@ use std::io::Error;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::{Arc, RwLock};
 
-use crate::root_impl;
 
 /// Represents the two types of mount namespaces the daemon manages.
 #[derive(Debug, Eq, PartialEq, Copy, Clone)]
@@ -126,54 +124,6 @@ impl MountNamespaceManager {
         debug!("MountNamespaceManager: reset cached mount namespaces");
     }
 
-    /// Collects the ordered list of mount points to detach for a clean namespace.
-    /// Runs in the parent BEFORE `fork()` so the child never allocates or logs after fork.
-    fn collect_unmount_targets(pid: i32) -> Result<Vec<CString>> {
-        let mount_infos = Process::new(pid)?.mountinfo()?;
-        let mut unmount_targets: Vec<MountInfo> = Vec::new();
-
-        let root_sources: &[&str] = &["magisk", "KSU", "APatch", "kpatch"];
-
-        let ksu_module_source: Option<String> =
-            if matches!(root_impl::get(), root_impl::RootImpl::KernelSU) {
-                mount_infos
-                    .iter()
-                    .find(|info| info.mount_point.as_path().to_str() == Some("/data/adb/modules"))
-                    .and_then(|info| info.mount_source.clone())
-                    .filter(|source| source.starts_with("/dev/block/loop"))
-            } else {
-                None
-            };
-
-        for info in mount_infos {
-            let path_str = info.mount_point.to_str().unwrap_or("");
-            let mount_source_str = info.mount_source.as_deref();
-
-            let should_unmount = info.root.starts_with("/adb/modules")
-                || path_str.starts_with("/data/adb/modules")
-                || mount_source_str.map_or(false, |source| root_sources.contains(&source))
-                || (ksu_module_source.is_some() && info.mount_source == ksu_module_source);
-
-            if should_unmount {
-                unmount_targets.push(info);
-            }
-        }
-
-        // Unmount in reverse order of mnt_id to handle nested mounts correctly.
-        unmount_targets.sort_by_key(|a| std::cmp::Reverse(a.mnt_id));
-
-        let mut cpaths = Vec::with_capacity(unmount_targets.len());
-        for target in unmount_targets {
-            if let Some(path) = target.mount_point.to_str() {
-                debug!("Queued unmount {} (mnt_id: {})", path, target.mnt_id);
-                if let Ok(cstr) = CString::new(path) {
-                    cpaths.push(cstr);
-                }
-            }
-        }
-        Ok(cpaths)
-    }
-
     /// Caches a handle to a specific mount namespace (`Clean` or `Root`).
     ///
     /// # Arguments
@@ -198,11 +148,6 @@ impl MountNamespaceManager {
         // daemon calls only async-signal-safe libc syscalls and never deadlocks on
         // allocator or logger mutexes.
         let pid_ns_path = CString::new(format!("/proc/{}/ns/mnt", pid))?;
-        let unmount_targets = if namespace_type == MountNamespace::Clean {
-            Self::collect_unmount_targets(pid)?
-        } else {
-            Vec::new()
-        };
 
         // Create a pipe for synchronization between parent and child.
         let (pipe_reader, pipe_writer) = rustix::pipe::pipe()?;
@@ -226,14 +171,15 @@ impl MountNamespaceManager {
                     }
                     libc::close(ns_fd);
 
-                    if namespace_type == MountNamespace::Clean {
-                        if libc::unshare(libc::CLONE_NEWNS) != 0 {
-                            libc::_exit(3);
-                        }
-                        for target in &unmount_targets {
-                            let _ = libc::umount2(target.as_ptr(), libc::MNT_DETACH);
-                        }
-                    }
+                    // Umount is disabled.
+                    //
+                    // This used to unshare and then detach every collected mount. The
+                    // collector matched on mount *source*, which on some ROMs also tags
+                    // the /storage/emulated bind mounts, so detaching them removed shared
+                    // storage from the namespace. `unmount_targets` is always empty now,
+                    // so the unshare and the detach loop are dropped entirely rather than
+                    // left to iterate over an empty list.
+                    // (umount disabled, nothing to detach)
 
                     // Signal to the parent that setup is complete.
                     let sig: u8 = 0;

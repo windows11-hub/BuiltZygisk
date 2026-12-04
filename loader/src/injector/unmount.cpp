@@ -130,63 +130,23 @@ std::vector<mount_info> parse_mount_info(const char* pid) {
     return result;
 }
 
+// ---------------------------------------------------------------------------
+// Umount disabled.
+//
+// The original implementation collected "module traces" from /proc/self/mountinfo
+// and detached them with umount2(MNT_DETACH). Its filter matched on the mount
+// *source* string ("KSU" / "magisk" / "APatch"), and on several ROMs that same
+// source also tags the /storage/emulated bind mounts. Detaching those removes the
+// shared storage view from every app in the namespace: /storage/emulated/0 stops
+// resolving, the file manager opens an empty root, the gallery crashes and
+// screenshots cannot be written.
+//
+// Returning an empty trace list makes every caller a no-op. Mount parsing is
+// kept above so the translation unit still compiles, but nothing is unmounted.
+// ---------------------------------------------------------------------------
 std::vector<mount_info> check_zygote_traces(uint32_t info_flags, size_t round) {
-    std::vector<mount_info> traces;
-
-    auto mount_infos = parse_mount_info("self");
-    if (mount_infos.empty()) {
-        LOGV("mount info is empty or could not be parsed.");
-        return traces;
-    }
-
-    std::string_view mount_source_name;
-    bool is_kernelsu = false;
-
-    if (info_flags & PROCESS_ROOT_IS_APATCH) {
-        mount_source_name = "APatch";
-    } else if (info_flags & PROCESS_ROOT_IS_KSU) {
-        mount_source_name = "KSU";
-        is_kernelsu = true;
-    } else if (info_flags & PROCESS_ROOT_IS_MAGISK) {
-        mount_source_name = "magisk";
-    } else {
-        LOGE("could not determine root implementation, aborting unmount.");
-        return traces;
-    }
-
-    std::string_view kernel_su_module_source;
-    if (is_kernelsu) {
-        for (const auto& info : mount_infos) {
-            if (info.target == "/data/adb/modules" && starts_with(info.source, "/dev/block/loop")) {
-                kernel_su_module_source = info.source;
-                LOGV("detected KernelSU loop device module source: %s", info.source.c_str());
-                break;
-            }
-        }
-    }
-
-    for (const auto& info : mount_infos) {
-        const bool should_unmount =
-            starts_with(info.root, "/adb/modules") ||
-            starts_with(info.target, "/data/adb/modules") || 
-            (info.source == mount_source_name) ||
-            (!kernel_su_module_source.empty() && info.source == kernel_su_module_source);
-
-        if (should_unmount) {
-            traces.push_back(info);
-        }
-    }
-
-    if (traces.empty()) {
-        LOGV("no relevant mount points found to unmount.");
-        return traces;
-    }
-
-    // Sort the collected traces by mount ID in descending order for safe unmounting
-    std::sort(traces.begin(), traces.end(),
-              [](const mount_info& a, const mount_info& b) { return a.id > b.id; });
-
-    LOGV("found %zu mounting traces in zygote [round: %zu].", traces.size(), round);
-
-    return traces;
+    (void)info_flags;
+    (void)round;
+    LOGV("umount disabled, skipping mount trace scan");
+    return {};
 }

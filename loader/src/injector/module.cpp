@@ -627,68 +627,24 @@ void ZygiskContext::nativeForkSystemServer_post() {
     fork_post();
 }
 
-bool abort_zygote_unmount(const std::vector<mount_info> &traces, uint32_t info_flags) {
-    if (traces.empty()) {
-        LOGV("abort unmounting zygote with an empty trace list");
-        return true;
-    }
-
-    // Font overlay modules may mount files that the framework needs during early boot.
-    // Detaching them from zygote can cause crashes; fall back to per-process setns instead.
-    bool has_font_overlay = std::any_of(traces.begin(), traces.end(), [](const mount_info &trace) {
-        return trace.target.find("/font") != std::string::npos;
-    });
-    if (has_font_overlay) {
-        LOGV("abort unmounting zygote: font overlay detected");
-        return true;
-    }
-
-    // Protect /product overlays from direct zygote unmount.
-    // Only /product/bin is safe to unmount (system binaries, not resource overlays).
-    bool is_magisk = info_flags & PROCESS_ROOT_IS_MAGISK;
-    bool has_product_overlay = std::any_of(traces.begin(), traces.end(), [&](const mount_info &trace) {
-        if (trace.target.rfind("/product", 0) != 0) return false;
-        if (trace.target.rfind("/product/bin", 0) == 0) return false;
-        if (!is_magisk && trace.target != "/product") return false;
-        return true;
-    });
-    if (has_product_overlay) {
-        LOGV("abort unmounting zygote: /product overlay detected");
-        return true;
-    }
-
-    return false;
-}
-
 void ZygiskContext::nativeForkAndSpecialize_pre() {
     process = env->GetStringUTFChars(args.app->nice_name, nullptr);
     LOGV("pre forkAndSpecialize [%s]", process);
     g_hook->anonymous_memory_enabled = is_anonymous_memory_enabled();
     flags |= APP_FORK_AND_SPECIALIZE;
 
-    if (g_hook->zygote_unmounted_times < 5 && g_hook->zygote_traces.size() == 0) {
-        info_flags = zygiskd::GetProcessFlags(args.app->uid);
-
-        g_hook->zygote_traces = check_zygote_traces(info_flags, g_hook->zygote_unmounted_times);
-
-        if (!abort_zygote_unmount(g_hook->zygote_traces, info_flags)) {
-            auto removal_predicate = [](const mount_info &trace) {
-                LOGV("unmounting %s (mnt_id: %u)", trace.target.c_str(), trace.id);
-                if (umount2(trace.target.c_str(), MNT_DETACH) == 0) {
-                    return true;  // Success: Mark for removal.
-                } else {
-                    LOGE("failed to unmount %s: %s", trace.target.c_str(), strerror(errno));
-                    return false;  // Failure: Keep this trace in the vector.
-                }
-            };
-
-            auto new_end = std::remove_if(g_hook->zygote_traces.begin(),
-                                          g_hook->zygote_traces.end(), removal_predicate);
-
-            g_hook->zygote_traces.erase(new_end, g_hook->zygote_traces.end());
-            g_hook->zygote_unmounted_times += 1;
-        }
-    }
+    // Umount from zygote is disabled on purpose.
+    //
+    // The old code scanned /proc/self/mountinfo and detached every mount whose
+    // source was "KSU" / "magisk" / "APatch". On ROMs that tag the
+    // /storage/emulated bind mounts with the same source string, that detached
+    // shared storage for the whole zygote namespace: the file manager showed an
+    // empty root, the gallery crashed and screenshots could not be written.
+    //
+    // info_flags is still refreshed here: GetProcessFlags feeds the denylist
+    // (UNMOUNT_MASK), PROCESS_EXCLUDED and PROCESS_IS_MANAGER checks further
+    // down, and those must keep working.
+    info_flags = zygiskd::GetProcessFlags(args.app->uid);
 
     fork_pre();
     if (is_child()) {
