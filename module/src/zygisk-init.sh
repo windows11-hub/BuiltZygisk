@@ -60,7 +60,25 @@ fi
 # one exits immediately, so neither this script nor a soft reboot has to probe for it.
 "$TRACER" monitor </dev/null >/dev/null 2>&1 &
 
-# Wait until the monitor has seized init and bound its control socket before returning.
-# Without this handshake, a fast soft reboot can fork zygote before the backgrounded
-# monitor finishes PTRACE_SEIZE on PID 1 and miss injection entirely.
+# Wait until the monitor has bound its control socket before returning. Without this
+# handshake, a fast soft reboot can fork zygote before the backgrounded monitor is even
+# listening and miss injection entirely.
 "$TRACER" ctl wait </dev/null >/dev/null 2>&1 || true
+
+# Arm the monitor unconditionally.
+#
+# The monitor seizes init in SigChldHandler::Init(), so the zygote *spawn* path is live as
+# soon as it starts. What rearm adds is the other half: ZygoteAbiManager::rearm() starts
+# zygiskd (the daemon that serves modules to the injected loader) and attaches any zygote
+# and system_server that are already running. Without it the monitor traces init but has no
+# daemon behind it, so a zygote it does catch has nothing to load.
+#
+# post-mount.sh used to be the only caller, and it gated on a live zygote. A soft reboot
+# breaks that: `ksud soft-reboot` stops zygote before replaying the boot stages, so
+# post-mount.sh ran with no zygote to find, skipped arming, and the zygote that came back a
+# moment later was spawned with no daemon behind the monitor -- injection lost until a full
+# reboot. Arming here makes the bootstrap self-sufficient.
+#
+# Rearm is idempotent and safe on a cold boot: it starts the daemon and reports "no running
+# zygote, nothing to attach", leaving the spawn path to catch the next one.
+"$TRACER" ctl rearm </dev/null >/dev/null 2>&1 || true

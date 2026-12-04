@@ -23,17 +23,27 @@ else
   exit 1
 fi
 
-# Gate on a live zygote so a normal boot stays silent. Both ABI names are checked because
-# app_process calls itself "zygote64" when built LP64 and "zygote" otherwise. The monitor
-# works out which ABIs to attach once it is asked.
-if [ -z "$(pidof zygote64)$(pidof zygote)" ]; then
-  exit 0
+# Do not gate on a live zygote.
+#
+# This used to `exit 0` when neither zygote64 nor zygote was up, on the assumption that a
+# missing zygote means a cold boot where the monitor catches the spawn itself. `ksud
+# soft-reboot` breaks that assumption: it stops zygote before replaying the boot stages, so
+# this script runs in the window where zygote is gone but about to come back, exits without
+# arming, and the returning zygote is spawned by an init nobody is tracing. Injection is
+# then lost until a full reboot.
+#
+# Both ABI names are still checked, but only to pick the log message. The monitor works out
+# which ABIs to attach once it is asked, and rearm is idempotent: with a zygote up it
+# attaches it, and with none up it starts the daemon and lets the spawn path catch the next
+# one.
+if [ -n "$(pidof zygote64)$(pidof zygote)" ]; then
+  log -p i -t "zygisk-sh" "post-mount: system already running, arming NyaZygisk"
+else
+  log -p i -t "zygisk-sh" "post-mount: no zygote yet, arming NyaZygisk for the next spawn"
 fi
 
-log -p i -t "zygisk-sh" "post-mount: system already running, arming NyaZygisk"
-
-# The monitor refreshes the daemon's module snapshot and attaches whatever is up and not
-# yet injected. It is idempotent, so running it on every boot costs nothing.
+# The monitor seizes init, refreshes the daemon's module snapshot and attaches whatever is
+# up and not yet injected. It is idempotent, so running it on every boot costs nothing.
 if ! "$TRACER" ctl rearm; then
   log -p e -t "zygisk-sh" "post-mount: no monitor answered, injection not armed"
   exit 1
